@@ -999,3 +999,140 @@ class mosaic:
             return 0
         else:
             return
+
+
+def filter_tongpob_greyscale(img, median_filter_size, asf_max):
+    """
+    Replicates the filter sequence in https://doi.org/10.1016/j.cmpb.2019.104984:
+    Tongpob et al. Quantitative characterization of rodent feto-placental vasculature morphology in micro-computed tomography images,
+    Computer Methods and Programs in Biomedicine, 2019 179:10498,
+    :param img: greyscale image
+    :param median_filter_size: size of nxnxn median filter to apply
+    :param asf_max: maximum median filter size
+    :return: filtered greyscale image
+    """
+    print('Applying Tongpob et al. Filter sequence')
+    medianfilter = sitk.MedianImageFilter()
+    medianfilter.SetRadius(median_filter_size)
+    binaryopening = sitk.BinaryMorphologicalOpeningImageFilter()
+    binaryclosing = sitk.BinaryMorphologicalClosingImageFilter()
+
+    print("Applying median filter of size: " + str(median_filter_size))
+    # Step 1 apply a nxnxn median filter
+    median_image = medianfilter.Execute(img)
+    binaryopening.SetKernelRadius(1)
+    binaryclosing.SetKernelRadius(1)
+    print("Applying binary opening radius 1")
+    asf_image = binaryopening.Execute(median_image)
+    print("Applying binary closing radius 1")
+    asf_image = binaryclosing.Execute(asf_image)
+    for asf in range(2, asf_max + 1):
+        print("Applying opening and closing sequence, radius:" + str(asf))
+        binaryopening.SetKernelRadius(asf)
+        binaryclosing.SetKernelRadius(asf)
+        asf_image = binaryopening.Execute(asf_image)
+        asf_image = binaryclosing.Execute(asf_image)
+    asf_image = binaryopening.Execute(asf_image)
+
+    return asf_image
+
+
+def filter_tongpob_binary(img, asf_max):
+    """
+    Replicates the binary filter sequence in https://doi.org/10.1016/j.cmpb.2019.104984:
+    Tongpob et al. Quantitative characterization of rodent feto-placental vasculature morphology in micro-computed tomography images,
+    Computer Methods and Programs in Biomedicine, 2019 179:10498,
+    :param img: binary image
+    :param asf_max: maximum median filter size
+    :return: filtered binary image
+    """
+    print('Applying Tongpob et al. Binary Filter sequence')
+    binaryopening = sitk.BinaryMorphologicalOpeningImageFilter()
+    binaryclosing = sitk.BinaryMorphologicalClosingImageFilter()
+    holefilter = sitk.BinaryFillholeImageFilter()
+
+    print("Filling holes in binary image")
+    img = sitk.BinaryFillhole(img)
+
+    binaryopening.SetKernelRadius(1)
+    binaryclosing.SetKernelRadius(1)
+    print("Applying binary opening radius 1")
+    img = binaryopening.Execute(img)
+    print("Applying binary closing radius 1")
+    img = binaryclosing.Execute(img)
+    for asf in range(2, asf_max + 1):
+        print("Applying opening and closing sequence, radius:" + str(asf))
+        binaryopening.SetKernelRadius(asf)
+        binaryclosing.SetKernelRadius(asf)
+        img = binaryopening.Execute(img)
+        img = binaryclosing.Execute(img)
+
+    return img
+
+
+def largest_connected_component(img):
+    print("Finding largest connected coponent")
+
+    cnt_img = sitk.ConnectedComponent(img)
+    stats = sitk.LabelIntensityStatisticsImageFilter()
+    stats.Execute(cnt_img, img)
+
+    biggest_label = 0.
+    biggest_size = 0.
+    label_array = np.zeros((len(stats.GetLabels()), 3))
+
+    for l in stats.GetLabels():
+        # print("Label: {0} -> Mean: {1} Size: {2}".format(l, stats.GetMean(l),stats.GetPhysicalSize(l)))
+        label_array[l - 1, 0] = l
+        label_array[l - 1, 1] = stats.GetMean(l)
+        label_array[l - 1, 2] = stats.GetPhysicalSize(l)
+
+        if stats.GetPhysicalSize(l) > biggest_size:
+            biggest_label = l
+            biggest_size = stats.GetPhysicalSize(l)
+
+    biggest_percent = biggest_size / np.sum(label_array[:, 2]) * 100.
+    print("Largest connected component has label " + str(biggest_label) + ' and size ' + str(biggest_size))
+    print("This connected component is " + str(biggest_percent) + " percent of the segmented volume ")
+
+    img = cnt_img == biggest_label
+
+    return img
+
+
+def exclude_connected_component(img, threshold):
+    print("Finding and splitting coonected components")
+
+    cnt_img = sitk.ConnectedComponent(img)
+    stats = sitk.LabelIntensityStatisticsImageFilter()
+    stats.Execute(cnt_img, img)
+    filter = sitk.MinimumMaximumImageFilter()
+
+    biggest_label = 0.
+    biggest_size = 0.
+    label_array = np.zeros((len(stats.GetLabels()), 3))
+    img_new = 0 * img
+    label_found = 0
+    for l in stats.GetLabels():
+        # print("Label: {0} -> Mean: {1} Size: {2}".format(l, stats.GetMean(l),stats.GetPhysicalSize(l)))
+        label_array[l - 1, 0] = l
+        label_array[l - 1, 1] = stats.GetMean(l)
+        label_array[l - 1, 2] = stats.GetPhysicalSize(l)
+
+        if stats.GetPhysicalSize(l) > threshold:
+            label_found = label_found + 1
+            biggest_label = l
+            biggest_size = biggest_size + stats.GetPhysicalSize(l)
+            label_img = cnt_img == biggest_label
+            img_new = img_new + label_img * label_found
+
+            filter.Execute(img_new)
+            print(filter.GetMaximum())
+
+    biggest_percent = biggest_size / np.sum(label_array[:, 2]) * 100.
+    print("Largest connected component has label " + str(biggest_label) + ' and size ' + str(biggest_size))
+    print("This connected component is " + str(biggest_percent) + " percent of the segmented volume ")
+    print("Big enough labels found", label_found)
+    # img = cnt_img == biggest_label
+
+    return img_new, label_found
